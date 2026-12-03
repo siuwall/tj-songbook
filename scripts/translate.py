@@ -113,7 +113,14 @@ def ask(token: str, guide: str, payload: dict) -> dict:
     last = ''
     for model in MODELS:
         for attempt in range(3):
-            r = requests.post(ENDPOINT, headers=headers, json={**body, 'model': model}, timeout=120)
+            url = ENDPOINT
+            for _ in range(3):  # 리다이렉트가 오면 POST 그대로 다시 보냄 (requests는 GET으로 바꿔 버림)
+                r = requests.post(url, headers=headers, json={**body, 'model': model}, timeout=120, allow_redirects=False)
+                if r.status_code in (301, 302, 303, 307, 308) and r.headers.get('location'):
+                    print(f'   리다이렉트 {r.status_code} → {r.headers["location"][:120]}')
+                    url = requests.compat.urljoin(url, r.headers['location'])
+                    continue
+                break
             if r.status_code == 429:
                 wait = int(r.headers.get('retry-after', '60') or 60)
                 if wait > 180:
@@ -135,7 +142,8 @@ def ask(token: str, guide: str, payload: dict) -> dict:
                 FAILS['n'] = 0
                 return out
             except Exception as e:  # 형식이 깨진 응답
-                last = f'{model} 응답 해석 실패: {e} / 원문: {r.text[:300]}'
+                last = (f'{model} 응답 해석 실패: {e} / 상태 {r.status_code} / 주소 {r.url} / '
+                        f'형식 {r.headers.get("content-type")} / 원문: {r.text[:300]}')
                 print('  ', last)
                 break
     FAILS['n'] += 1
