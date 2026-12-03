@@ -87,12 +87,26 @@ class Stop(Exception):
     pass
 
 
+def parse_json(text: str) -> dict:
+    """모델 답에서 JSON만 꺼낸다 (```json 감싸기, 앞뒤 설명이 붙어도 됨)."""
+    if not text:
+        raise ValueError('빈 응답')
+    t = text.strip()
+    t = re.sub(r'^```(?:json)?\s*|\s*```$', '', t)
+    a, b = t.find('{'), t.rfind('}')
+    if a < 0 or b < a:
+        raise ValueError('JSON 없음: ' + text[:120].replace('\n', ' '))
+    return json.loads(t[a:b + 1])
+
+
+FAILS = {'n': 0}
+
+
 def ask(token: str, guide: str, payload: dict) -> dict:
     body = {
         'messages': [{'role': 'system', 'content': guide},
                      {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}],
         'temperature': 0.2,
-        'response_format': {'type': 'json_object'},
     }
     headers = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json',
                'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
@@ -112,15 +126,21 @@ def ask(token: str, guide: str, payload: dict) -> dict:
                 time.sleep(5 * (attempt + 1))
                 continue
             if r.status_code != 200:
-                last = f'{model} {r.status_code} {r.text[:200]}'
+                last = f'{model} {r.status_code} {r.text[:300]}'
+                print('  ', last)
                 break  # 다음 모델로
             try:
-                text = r.json()['choices'][0]['message']['content']
-                return json.loads(text)
+                msg = r.json()['choices'][0]['message']
+                out = parse_json(msg.get('content') or '')
+                FAILS['n'] = 0
+                return out
             except Exception as e:  # 형식이 깨진 응답
-                last = f'{model} 응답 해석 실패: {e}'
+                last = f'{model} 응답 해석 실패: {e} / 원문: {r.text[:300]}'
+                print('  ', last)
                 break
-    print('  건너뜀:', last)
+    FAILS['n'] += 1
+    if FAILS['n'] >= 3:
+        raise Stop('연속 3번 실패 — 하루 한도를 아끼려고 멈춤. 위 오류를 확인해 줘')
     return {}
 
 

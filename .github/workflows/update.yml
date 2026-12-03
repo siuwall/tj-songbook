@@ -9,6 +9,10 @@ on:
         description: 'daily(신곡만) 또는 full(전체 다시)'
         required: false
         default: 'daily'
+      translate_limit:
+        description: '이번에 번역 요청을 몇 번까지 보낼지 (기본 120)'
+        required: false
+        default: '120'
 
 permissions:
   contents: write
@@ -52,6 +56,7 @@ jobs:
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TRANSLATE_MAX_REQUESTS: ${{ github.event.inputs.translate_limit || '120' }}
         run: python scripts/translate.py
 
       - name: 앱용 데이터 만들기 (분류, 일본어 독음, 애니 태그, 한국어 제목)
