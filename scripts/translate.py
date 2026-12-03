@@ -1,11 +1,14 @@
 """일본곡 제목을 한국어로 번역해 scripts/translations_auto.json 에 쌓는다.
 
-GitHub Actions 안에서 GitHub Models(무료, GITHUB_TOKEN으로 인증)를 써서 번역한다.
-- 한 번에 60개씩 묶어서 보내고, 하루 한도(대략 150번 요청)에 걸리면 멈췄다가 다음 날 이어서 한다.
-- 이미 번역된 건 다시 보내지 않으므로, 처음 며칠만 많이 돌고 그 뒤엔 신곡 몇 개만 번역한다.
-- 사람이 직접 고친 번역은 scripts/translations.json 에 넣으면 그게 항상 우선이다.
+GitHub Actions 안에서 무료 오픈소스 번역 모델(Meta NLLB-200, 600M)을 직접 돌린다. API 키나 계정이 필요 없다.
+- 괄호 설명은 구조를 나눠서 옮긴다: ドラマ'작품명' OST → 드라마 '작품명 번역' OST
+  (용어는 사전으로, 작품명만 모델로. 애니 작품은 aliases.json 의 한국 정식 제목을 우선)
+- 이미 번역된 건 다시 하지 않아서, 처음 한 번만 오래 걸리고 그 뒤엔 신곡 몇 개만 한다.
+- 사람이 고친 번역은 scripts/translations.json 에 넣으면 항상 그게 우선이다.
 
-환경 변수: GITHUB_TOKEN (Actions에서 자동), TRANSLATE_MAX_REQUESTS (기본 120)
+  python scripts/translate.py --count     번역할 게 몇 개인지만 출력 (무거운 라이브러리 없이)
+  python scripts/translate.py             번역 실행 (torch, transformers 필요)
+  python scripts/translate.py --sample 번호,번호,...   해당 곡만 시험 번역해서 출력 (저장 안 함)
 """
 import json
 import os
@@ -14,45 +17,35 @@ import sys
 import time
 from pathlib import Path
 
-import requests
-
 ROOT = Path(__file__).resolve().parent.parent
 RAW = ROOT / 'data' / 'raw' / 'tj_raw.json'
 AUTO = Path(__file__).parent / 'translations_auto.json'
 MANUAL = Path(__file__).parent / 'translations.json'
-ENDPOINT = 'https://models.github.ai/inference/chat/completions'
-MODELS = ['openai/gpt-4.1-mini', 'openai/gpt-4o-mini']
-BATCH = 60
+ALIASES = Path(__file__).parent / 'aliases.json'
+MODEL = os.environ.get('TRANSLATE_MODEL', 'facebook/nllb-200-distilled-600M')
 
 JP = re.compile(r'[぀-ヿ一-鿿]')
 HANGUL = re.compile(r'[가-힣]')
 PAREN = re.compile(r"[\(（]([^()（）]*)[\)）]")
 
-GUIDE_MAIN = """너는 일본 노래 제목을 한국어로 옮기는 번역가야.
-입력은 {"번호": {"t": "일본어 제목", "a": "가수"}} 형태의 JSON이야.
-규칙:
-- 한국에서 널리 쓰이는 정식 한국어 제목이 있으면 그걸 써.
-- 없으면 자연스러운 한국어로 짧게 번역해. 영어 외래어(가타카나)는 한국식 표기로 (예: ドライフラワー → 드라이플라워).
-- 제목에 들어 있는 영어, 숫자, 기호는 그대로 둬.
-- 설명이나 따옴표를 덧붙이지 마.
-출력은 {"번호": "한국어 제목"} 형태의 JSON 하나만."""
-
-GUIDE_PAREN = """너는 노래방 곡 제목 뒤 괄호 속 설명(드라마·애니·영화·광고 이름과 OP/ED/OST 표시)을 한국어로 옮기는 번역가야.
-입력은 {"번호": "일본어 설명"} 형태의 JSON이야.
-규칙:
-- 작품 이름은 한국 정식 제목(방영·개봉·정발 제목)을 우선 써. 없으면 자연스럽게 번역해.
-- 용어: ドラマ→드라마, 映画→영화, アニメ/TVアニメ→애니, 劇場版→극장판, 主題歌→주제가, 挿入歌→삽입곡, テーマソング→테마송, CM→CM. OP, ED, OST, 숫자, 영어 이름은 그대로.
-- 작품 이름은 작은따옴표로 감싸. 예: ドラマ'逃げるは恥だが役に立つ' OST → 드라마 '도망치는 건 부끄럽지만 도움이 된다' OST
-- 설명을 덧붙이지 마.
-출력은 {"번호": "한국어 설명"} 형태의 JSON 하나만."""
+# 괄호 앞쪽 꼬리표 / 뒤쪽 꼬리표
+PREFIX = [
+    ('NHK連続テレビ小説', 'NHK 아침드라마'), ('連続テレビ小説', 'NHK 아침드라마'), ('TBS日曜劇場', 'TBS 일요극장'),
+    ('日曜劇場', '일요극장'), ('Netflixシリーズ', '넷플릭스 시리즈'), ('Netflix', '넷플릭스'),
+    ('TVアニメ', '애니'), ('TV アニメ', '애니'), ('TVA', '애니'), ('アニメ', '애니'), ('劇場版', '극장판'),
+    ('映画', '영화'), ('ドラマ', '드라마'), ('ABEMA', 'ABEMA'), ('ゲーム', '게임'), ('恋愛番組', '연애 프로그램'),
+]
+SUFFIX = {
+    '主題歌': '주제가', '挿入歌': '삽입곡', 'テーマソング': '테마송', 'イメージソング': '이미지송',
+    'TVCM': 'CM', 'CM': 'CM', 'OST': 'OST',
+}
+TAIL = re.compile(r'\s*((?:\d+(?:st|nd|rd|th)\s*)?(?:OP|ED)\s*\d*|OST|主題歌|挿入歌|テーマソング|イメージソング|TV ?CM|CM|Character Song|Image Song)\s*$', re.I)
 
 
 def load(p: Path) -> dict:
     if p.exists():
         d = json.loads(p.read_text(encoding='utf-8'))
-        d.setdefault('main', {})
-        d.setdefault('paren', {})
-        return d
+        return {'main': d.get('main', {}), 'paren': d.get('paren', {})}
     return {'main': {}, 'paren': {}}
 
 
@@ -61,151 +54,196 @@ def save(d: dict) -> None:
     AUTO.write_text(json.dumps(out, ensure_ascii=False, indent=0), encoding='utf-8')
 
 
-def pending(auto: dict, manual: dict) -> tuple[list, list]:
+def collect(auto: dict, manual: dict, only: set | None = None) -> tuple[list, list]:
     raw = json.loads(RAW.read_text(encoding='utf-8'))
     jpn = set(raw['nation'].get('JPN', []))
     songs = {r[0]: r for r in raw['catalog']}
     for r in raw['extra']:
         songs.setdefault(r[0], r)
-    mains: dict[str, str] = {}
-    parens: set[str] = set()
-    for no in sorted(songs, reverse=True):  # 최근 곡부터
-        if no not in jpn:
+    mains, parens = {}, {}
+    for no in sorted(songs, reverse=True):
+        if no not in jpn or (only and no not in only):
             continue
-        title, singer = songs[no][1], songs[no][2]
+        title = songs[no][1]
         main = re.sub(r'\s+', ' ', PAREN.sub(' ', title)).strip()
-        if JP.search(main) and main not in auto['main'] and main not in manual['main']:
-            mains.setdefault(main, singer)
+        if JP.search(main) and (only or (main not in auto['main'] and main not in manual['main'])):
+            mains.setdefault(main, no)
         for p in PAREN.findall(title):
             p = p.strip()
-            if JP.search(p) and p not in auto['paren'] and p not in manual['paren']:
-                parens.add(p)
-    return list(mains.items()), sorted(parens)
+            if JP.search(p) and (only or (p not in auto['paren'] and p not in manual['paren'])):
+                parens.setdefault(p, no)
+    return list(mains), list(parens)
 
 
-class Stop(Exception):
-    pass
+def work_aliases() -> list[tuple[str, str]]:
+    if not ALIASES.exists():
+        return []
+    a = json.loads(ALIASES.read_text(encoding='utf-8'))
+    return sorted(((k, v[0]) for k, v in a.get('works', {}).items()), key=lambda x: -len(x[0]))
 
 
-def parse_json(text: str) -> dict:
-    """모델 답에서 JSON만 꺼낸다 (```json 감싸기, 앞뒤 설명이 붙어도 됨)."""
-    if not text:
-        raise ValueError('빈 응답')
-    t = text.strip()
-    t = re.sub(r'^```(?:json)?\s*|\s*```$', '', t)
-    a, b = t.find('{'), t.rfind('}')
-    if a < 0 or b < a:
-        raise ValueError('JSON 없음: ' + text[:120].replace('\n', ' '))
-    return json.loads(t[a:b + 1])
+def split_paren(p: str):
+    """"ドラマ'作品' OST" → ('드라마', '作品', '', 'OST'). 작품명이 없으면 None."""
+    s = p.strip()
+    pre = ''
+    for jp, ko in PREFIX:
+        if s.startswith(jp):
+            pre, s = ko, s[len(jp):].strip()
+            break
+    tail = ''
+    m = TAIL.search(s)
+    if m:
+        t = re.sub(r'\s+', '', m.group(1))
+        tail = SUFFIX.get(t, SUFFIX.get(t.upper(), m.group(1).strip()))
+        s = s[:m.start()].strip()
+    extra = ''
+    q = re.fullmatch(r"['‘’\"「『]+(.+?)['‘’\"」』]+\s*(.*)", s)
+    if q:
+        s, extra = q.group(1).strip(), q.group(2).strip()
+    if not s:
+        return None
+    return pre, s, extra, tail
 
 
-FAILS = {'n': 0}
+class Translator:
+    def __init__(self):
+        import torch  # 무거운 라이브러리는 필요할 때만
+        from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+        torch.set_num_threads(max(1, os.cpu_count() or 2))
+        self.torch = torch
+        self.tok = AutoTokenizer.from_pretrained(MODEL, src_lang='jpn_Jpan')
+        self.model = AutoModelForSeq2SeqLM.from_pretrained(MODEL)
+        self.model.eval()
+        self.bos = self.tok.convert_tokens_to_ids('kor_Hang')
+
+    def __call__(self, texts: list[str], batch: int = 24) -> list[str]:
+        out = []
+        for i in range(0, len(texts), batch):
+            part = texts[i:i + batch]
+            enc = self.tok(part, return_tensors='pt', padding=True, truncation=True, max_length=96)
+            with self.torch.no_grad():
+                gen = self.model.generate(**enc, forced_bos_token_id=self.bos, max_new_tokens=64, num_beams=4)
+            out += [t.strip() for t in self.tok.batch_decode(gen, skip_special_tokens=True)]
+        return out
 
 
-def ask(token: str, guide: str, payload: dict) -> dict:
-    body = {
-        'messages': [{'role': 'system', 'content': guide},
-                     {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}],
-        'temperature': 0.2,
-    }
-    headers = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json',
-               'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
-    last = ''
-    for model in MODELS:
-        for attempt in range(3):
-            url = ENDPOINT
-            for _ in range(3):  # 리다이렉트가 오면 POST 그대로 다시 보냄 (requests는 GET으로 바꿔 버림)
-                r = requests.post(url, headers=headers, json={**body, 'model': model}, timeout=120, allow_redirects=False)
-                if r.status_code in (301, 302, 303, 307, 308) and r.headers.get('location'):
-                    print(f'   리다이렉트 {r.status_code} → {r.headers["location"][:120]}')
-                    url = requests.compat.urljoin(url, r.headers['location'])
+TERMS = [(re.compile(r'第\s*(\d+)\s*期'), r'\1기'), (re.compile(r'第\s*(\d+)\s*クール'), r'\1쿨'),
+         (re.compile(r'第\s*(\d+)\s*シーズン'), r'시즌\1'), (re.compile(r'劇場版'), '극장판'), (re.compile(r'劇場総集編'), '극장 총집편')]
+
+
+def pieces(name: str, aliases) -> list[tuple[str, str]]:
+    """작품명을 [('ko', 한국어), ('jp', 번역할 일본어), ('x', 그대로)] 조각으로 나눈다."""
+    parts = [('?', name)]
+    for k, ko in aliases:
+        nxt = []
+        for kind, txt in parts:
+            if kind != '?' or k not in txt:
+                nxt.append((kind, txt))
+                continue
+            a, _, b = txt.partition(k)
+            nxt += [('?', a), ('ko', ko), ('?', b)]
+        parts = nxt
+    out = []
+    for kind, txt in parts:
+        if kind != '?':
+            out.append((kind, txt))
+            continue
+        for rx, rep in TERMS:
+            txt = rx.sub(lambda m, rep=rep: ' ' + m.expand(rep) + ' ', txt)
+        txt = txt.strip(' -・:：')
+        if not txt:
+            continue
+        out.append(('jp' if JP.search(txt) else 'x', txt))
+    return out
+
+
+def good(ko: str, src: str) -> str:
+    ko = (ko or '').strip().strip('"“”')
+    if not ko or len(ko) > 3 * len(src) + 20 or not HANGUL.search(ko):
+        return ''
+    return ko
+
+
+def translate_all(tr, mains: list[str], parens: list[str], log=print):
+    aliases = work_aliases()
+    res_m, res_p = {}, {}
+    plans, names = {}, []
+    for p in parens:
+        sp = split_paren(p)
+        if sp is None:
+            plans[p] = ('raw',)
+            names.append(p)
+            continue
+        pre, name, extra, tail = sp
+        pcs = pieces(name, aliases) + ([('sep', '')] + pieces(extra, aliases) if extra else [])
+        plans[p] = ('parts', pre, pcs, tail)
+        names += [t for k, t in pcs if k == 'jp']
+    names = list(dict.fromkeys(names))
+    t0 = time.time()
+    done = dict(zip(names, tr(names))) if names else {}
+    log(f'  작품명 {len(names)}개 번역 ({time.time() - t0:.0f}초)')
+    for p, plan in plans.items():
+        if plan[0] == 'raw':
+            ko = good(done.get(p, ''), p)
+        else:
+            _, pre, pcs, tail = plan
+            name_ko, extra_ko, cur, ok = [], [], None, True
+            cur = name_ko
+            for kind, txt in pcs:
+                if kind == 'sep':
+                    cur = extra_ko
                     continue
-                break
-            if r.status_code == 429:
-                wait = int(r.headers.get('retry-after', '60') or 60)
-                if wait > 180:
-                    raise Stop(f'오늘 한도 도달 (다시 가능까지 {wait}초)')
-                time.sleep(wait + 1)
+                if kind == 'jp':
+                    txt = good(done.get(txt, ''), txt)
+                    if not txt:
+                        ok = False
+                        break
+                cur.append(txt)
+            if not ok or not name_ko:
                 continue
-            if r.status_code in (401, 403):
-                raise Stop(f'GitHub Models 권한 없음 ({r.status_code}): workflow에 permissions: models: read 가 있는지 확인')
-            if r.status_code >= 500:
-                time.sleep(5 * (attempt + 1))
-                continue
-            if r.status_code != 200:
-                last = f'{model} {r.status_code} {r.text[:300]}'
-                print('  ', last)
-                break  # 다음 모델로
-            try:
-                msg = r.json()['choices'][0]['message']
-                out = parse_json(msg.get('content') or '')
-                FAILS['n'] = 0
-                return out
-            except Exception as e:  # 형식이 깨진 응답
-                last = (f'{model} 응답 해석 실패: {e} / 상태 {r.status_code} / 주소 {r.url} / '
-                        f'형식 {r.headers.get("content-type")} / 원문: {r.text[:300]}')
-                print('  ', last)
-                break
-    FAILS['n'] += 1
-    if FAILS['n'] >= 3:
-        raise Stop('연속 3번 실패 — 하루 한도를 아끼려고 멈춤. 위 오류를 확인해 줘')
-    return {}
-
-
-def clean_ko(s) -> str:
-    if not isinstance(s, str):
-        return ''
-    s = s.strip().strip('"“”').strip()
-    if not s or len(s) > 200 or not HANGUL.search(s):
-        return ''
-    return s
+            nm = re.sub(r'\s+', ' ', ' '.join(name_ko)).strip()
+            ex = re.sub(r'\s+', ' ', ' '.join(extra_ko)).strip()
+            quoted = f"'{nm}'" if (pre or tail) else nm
+            ko = ' '.join(x for x in (pre, quoted, ex, tail) if x)
+        if ko:
+            res_p[p] = ko
+    t0 = time.time()
+    for i in range(0, len(mains), 240):
+        part = mains[i:i + 240]
+        for src, ko in zip(part, tr(part)):
+            ko = good(ko, src)
+            if ko:
+                res_m[src] = ko
+        log(f'  제목 {min(i + 240, len(mains))}/{len(mains)} ({time.time() - t0:.0f}초)')
+    return res_m, res_p
 
 
 def main() -> None:
-    token = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN')
-    if not token:
-        print('GITHUB_TOKEN 없음 — 번역 건너뜀')
-        return
-    limit = int(os.environ.get('TRANSLATE_MAX_REQUESTS', '120'))
+    args = sys.argv[1:]
     auto, manual = load(AUTO), load(MANUAL)
-    mains, parens = pending(auto, manual)
-    print(f'번역 대기: 제목 {len(mains)}개, 괄호 설명 {len(parens)}개')
-    used = 0
-    try:
-        for i in range(0, len(parens), BATCH):
-            if used >= limit:
-                break
-            part = parens[i:i + BATCH]
-            res = ask(token, GUIDE_PAREN, {str(k): v for k, v in enumerate(part)})
-            used += 1
-            got = 0
-            for k, v in res.items():
-                if str(k).isdigit() and int(k) < len(part) and (ko := clean_ko(v)):
-                    auto['paren'][part[int(k)]] = ko
-                    got += 1
-            save(auto)
-            print(f'  괄호 {i + len(part)}/{len(parens)} (+{got})')
-            time.sleep(4.5)
-        for i in range(0, len(mains), BATCH):
-            if used >= limit:
-                break
-            part = mains[i:i + BATCH]
-            res = ask(token, GUIDE_MAIN, {str(k): {'t': t, 'a': a} for k, (t, a) in enumerate(part)})
-            used += 1
-            got = 0
-            for k, v in res.items():
-                if str(k).isdigit() and int(k) < len(part) and (ko := clean_ko(v)):
-                    auto['main'][part[int(k)][0]] = ko
-                    got += 1
-            save(auto)
-            print(f'  제목 {i + len(part)}/{len(mains)} (+{got})')
-            time.sleep(4.5)
-    except Stop as e:
-        print(e)
+    if args[:1] == ['--count']:
+        m, p = collect(auto, manual)
+        print(len(m) + len(p))
+        return
+    if args[:1] == ['--sample']:
+        only = {int(x) for x in args[1].split(',')}
+        m, p = collect(auto, manual, only)
+        rm, rp = translate_all(Translator(), m, p)
+        for k in m:
+            print('제목 |', k, '→', rm.get(k, '(실패)'))
+        for k in p:
+            print('괄호 |', k, '→', rp.get(k, '(실패)'))
+        return
+    m, p = collect(auto, manual)
+    print(f'번역 대기: 제목 {len(m)}개, 괄호 설명 {len(p)}개')
+    if not m and not p:
+        return
+    rm, rp = translate_all(Translator(), m, p)
+    auto['main'].update(rm)
+    auto['paren'].update(rp)
     save(auto)
-    left_m, left_p = pending(auto, manual)
-    print(f'요청 {used}번 사용. 남은 번역: 제목 {len(left_m)}개, 괄호 {len(left_p)}개')
+    print(f'번역 저장: 제목 {len(rm)}개, 괄호 {len(rp)}개')
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    main()

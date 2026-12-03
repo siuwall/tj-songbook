@@ -9,14 +9,9 @@ on:
         description: 'daily(신곡만) 또는 full(전체 다시)'
         required: false
         default: 'daily'
-      translate_limit:
-        description: '이번에 번역 요청을 몇 번까지 보낼지 (기본 120)'
-        required: false
-        default: '120'
 
 permissions:
   contents: write
-  models: read      # 일본곡 제목 번역에 GitHub Models 사용
 
 concurrency:
   group: tj-update
@@ -52,12 +47,24 @@ jobs:
         continue-on-error: true
         run: python scripts/tj_fetch.py ${{ steps.mode.outputs.mode }}
 
-      - name: 일본곡 제목 한국어 번역 (새로 생긴 것만)
+      - name: 번역할 일본곡 제목이 있는지 확인
+        id: tr
+        run: echo "count=$(python scripts/translate.py --count)" >> "$GITHUB_OUTPUT"
+
+      - name: 번역 모델 캐시
+        if: steps.tr.outputs.count != '0'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: nllb-200-distilled-600M
+
+      - name: 일본곡 제목 한국어 번역 (새로 생긴 것만, 무료 오픈소스 모델)
+        if: steps.tr.outputs.count != '0'
         continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TRANSLATE_MAX_REQUESTS: ${{ github.event.inputs.translate_limit || '120' }}
-        run: python scripts/translate.py
+        run: |
+          pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet "transformers>=4.40,<5" sentencepiece
+          python scripts/translate.py
 
       - name: 앱용 데이터 만들기 (분류, 일본어 독음, 애니 태그, 한국어 제목)
         run: python scripts/build.py

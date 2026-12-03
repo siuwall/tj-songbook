@@ -1,0 +1,25 @@
+name: 번역 시험
+on:
+  workflow_dispatch:
+    inputs:
+      songs:
+        description: '시험할 곡 번호 (쉼표로)'
+        required: true
+        default: '27982,28822,28948,28927,28907,52959,25246,68002,26652,52459'
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: nllb-200-distilled-600M
+      - run: |
+          pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet "transformers>=4.40,<5" sentencepiece
+          python scripts/translate.py --sample "${{ github.event.inputs.songs }}"
