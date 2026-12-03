@@ -1,6 +1,8 @@
 """일본곡 제목을 한국어로 번역해 scripts/translations_auto.json 에 쌓는다.
 
-GitHub Actions 안에서 무료 오픈소스 번역 모델(Meta NLLB-200, 600M)을 직접 돌린다. API 키나 계정이 필요 없다.
+- GEMINI_API_KEY(저장소 Secrets)가 있으면 Google Gemini 무료 API로 본제목과 괄호 설명을 모두 번역한다.
+- 없으면 GitHub Actions 안에서 오픈소스 모델(Meta NLLB-200)로 괄호 설명만 번역한다.
+  (본제목은 이 모델 품질이 낮아서 건너뜀)
 - 괄호 설명은 구조를 나눠서 옮긴다: ドラマ'작품명' OST → 드라마 '작품명 번역' OST
   (용어는 사전으로, 작품명만 모델로. 애니 작품은 aliases.json 의 한국 정식 제목을 우선)
 - 이미 번역된 건 다시 하지 않아서, 처음 한 번만 오래 걸리고 그 뒤엔 신곡 몇 개만 한다.
@@ -23,6 +25,23 @@ AUTO = Path(__file__).parent / 'translations_auto.json'
 MANUAL = Path(__file__).parent / 'translations.json'
 ALIASES = Path(__file__).parent / 'aliases.json'
 MODEL = os.environ.get('TRANSLATE_MODEL', 'facebook/nllb-200-distilled-600M')
+GEMINI_KEY = os.environ.get('GEMINI_API_KEY', '').strip()
+GEMINI_MODELS = [m for m in [os.environ.get('GEMINI_MODEL', '').strip(), 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash'] if m]
+
+GUIDE_MAIN = """너는 일본 노래 제목을 한국어로 옮기는 번역가야.
+입력은 {"번호": {"t": "일본어 제목", "a": "가수"}} 형태의 JSON이야.
+- 한국에서 널리 쓰이는 정식 한국어 제목이 있으면 그걸 써.
+- 없으면 노래 제목답게 자연스럽고 짧은 한국어로 번역해. 영어 외래어(가타카나)는 한국식 표기로 (예: ドライフラワー → 드라이플라워, マリーゴールド → 마리골드).
+- 제목 안의 영어, 숫자, 기호는 그대로 둬. 존댓말 어미(~요)는 원문에 없으면 붙이지 마.
+- 설명이나 따옴표를 덧붙이지 마.
+출력은 {"번호": "한국어 제목"} JSON 하나만."""
+
+GUIDE_PAREN = """너는 노래방 곡 제목 뒤 괄호 속 설명(드라마·애니·영화·광고 이름과 OP/ED/OST 표시)을 한국어로 옮기는 번역가야.
+입력은 {"번호": "일본어 설명"} 형태의 JSON이야.
+- 작품 이름은 한국 정식 제목(방영·개봉·정발 제목)을 우선 쓰고, 없으면 자연스럽게 번역해.
+- 용어: ドラマ→드라마, 映画→영화, アニメ/TVアニメ→애니, 劇場版→극장판, 主題歌→주제가, 挿入歌→삽입곡, テーマソング→테마송. OP, ED, OST, CM, 숫자, 영어 이름은 그대로.
+- 작품 이름은 작은따옴표로 감싸. 예: ドラマ'逃げるは恥だが役に立つ' OST → 드라마 '도망치는 건 부끄럽지만 도움이 된다' OST
+출력은 {"번호": "한국어 설명"} JSON 하나만."""
 
 JP = re.compile(r'[぀-ヿ一-鿿]')
 HANGUL = re.compile(r'[가-힣]')
@@ -158,7 +177,9 @@ def pieces(name: str, aliases) -> list[tuple[str, str]]:
 
 
 def good(ko: str, src: str) -> str:
-    ko = (ko or '').strip().strip('"“”')
+    ko = (ko or '').strip()
+    ko = re.sub(r'^["“”\'「]+|["“”\'」]+[.。]*$', '', ko).strip()
+    ko = re.sub(r'[.。]+$', '', ko).strip() if not src.rstrip().endswith(('.', '。')) else ko
     if not ko or len(ko) > 3 * len(src) + 20 or not HANGUL.search(ko):
         return ''
     return ko
@@ -218,12 +239,96 @@ def translate_all(tr, mains: list[str], parens: list[str], log=print):
     return res_m, res_p
 
 
+class Gemini:
+    """Google Gemini 무료 API로 번역 (GEMINI_API_KEY 가 있을 때). 제목 번역 품질이 훨씬 좋다."""
+    URL = 'https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent'
+
+    def __init__(self, key: str):
+        import requests
+        self.rq = requests
+        self.key = key
+        self.models = list(GEMINI_MODELS)
+        self.fails = 0
+
+    def ask(self, guide: str, payload: dict) -> dict:
+        body = {'systemInstruction': {'parts': [{'text': guide}]},
+                'contents': [{'role': 'user', 'parts': [{'text': json.dumps(payload, ensure_ascii=False)}]}],
+                'generationConfig': {'temperature': 0.2, 'responseMimeType': 'application/json'}}
+        while self.models:
+            model = self.models[0]
+            for attempt in range(4):
+                r = self.rq.post(self.URL.format(model), headers={'x-goog-api-key': self.key, 'Content-Type': 'application/json'},
+                                 json=body, timeout=120)
+                if r.status_code == 429:
+                    if attempt == 3:
+                        raise RuntimeError('Gemini 하루 한도 도달 — 다음 실행 때 이어서 함')
+                    time.sleep(30 * (attempt + 1))
+                    continue
+                if r.status_code >= 500:
+                    time.sleep(10 * (attempt + 1))
+                    continue
+                break
+            if r.status_code == 404:
+                print(f'   모델 {model} 없음 → 다음 모델로')
+                self.models.pop(0)
+                continue
+            if r.status_code in (400, 401, 403):
+                raise RuntimeError(f'Gemini 키/권한 문제 ({r.status_code}): {r.text[:200]}')
+            if r.status_code != 200:
+                print(f'   Gemini {r.status_code}: {r.text[:200]}')
+                return {}
+            try:
+                parts = r.json()['candidates'][0]['content']['parts']
+                text = ''.join(p.get('text', '') for p in parts)
+                a, b = text.find('{'), text.rfind('}')
+                return json.loads(text[a:b + 1])
+            except Exception as e:
+                print(f'   응답 해석 실패: {e}')
+                return {}
+        raise RuntimeError('쓸 수 있는 Gemini 모델이 없음 (GEMINI_MODEL 로 지정 가능)')
+
+    def run(self, mains: list[str], singers: dict, parens: list[str], log=print):
+        rm, rp = {}, {}
+        B = 80
+        try:
+            for i in range(0, len(parens), B):
+                part = parens[i:i + B]
+                res = self.ask(GUIDE_PAREN, {str(k): v for k, v in enumerate(part)})
+                for k, v in res.items():
+                    if str(k).isdigit() and int(k) < len(part) and (ko := good(v, part[int(k)])):
+                        rp[part[int(k)]] = ko
+                log(f'  괄호 {min(i + B, len(parens))}/{len(parens)}')
+                time.sleep(6)
+            for i in range(0, len(mains), B):
+                part = mains[i:i + B]
+                res = self.ask(GUIDE_MAIN, {str(k): {'t': t, 'a': singers.get(t, '')} for k, t in enumerate(part)})
+                for k, v in res.items():
+                    if str(k).isdigit() and int(k) < len(part) and (ko := good(v, part[int(k)])):
+                        rm[part[int(k)]] = ko
+                log(f'  제목 {min(i + B, len(mains))}/{len(mains)}')
+                time.sleep(6)
+        except RuntimeError as e:
+            log(str(e))
+        return rm, rp
+
+
+def singers_of(mains: list[str]) -> dict:
+    raw = json.loads(RAW.read_text(encoding='utf-8'))
+    out = {}
+    want = set(mains)
+    for r in raw['catalog'] + raw['extra']:
+        main = re.sub(r'\s+', ' ', PAREN.sub(' ', r[1])).strip()
+        if main in want and main not in out:
+            out[main] = r[2]
+    return out
+
+
 def main() -> None:
     args = sys.argv[1:]
     auto, manual = load(AUTO), load(MANUAL)
     if args[:1] == ['--count']:
         m, p = collect(auto, manual)
-        print(len(m) + len(p))
+        print(len(m) + len(p) if GEMINI_KEY else len(p))
         return
     if args[:1] == ['--sample']:
         only = {int(x) for x in args[1].split(',')}
@@ -238,7 +343,13 @@ def main() -> None:
     print(f'번역 대기: 제목 {len(m)}개, 괄호 설명 {len(p)}개')
     if not m and not p:
         return
-    rm, rp = translate_all(Translator(), m, p)
+    if GEMINI_KEY:
+        print('Gemini로 번역')
+        rm, rp = Gemini(GEMINI_KEY).run(m, singers_of(m), p)
+    else:
+        # 키가 없으면 오픈소스 모델로 괄호 설명만 (본제목은 품질이 낮아서 건너뜀)
+        print('Gemini 키 없음 → 오픈소스 모델로 괄호 설명만 번역')
+        rm, rp = translate_all(Translator(), [], p)
     auto['main'].update(rm)
     auto['paren'].update(rp)
     save(auto)

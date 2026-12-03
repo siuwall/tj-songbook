@@ -49,6 +49,8 @@ jobs:
 
       - name: 번역할 일본곡 제목이 있는지 확인
         id: tr
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: echo "count=$(python scripts/translate.py --count)" >> "$GITHUB_OUTPUT"
 
       - name: 번역 모델 캐시
@@ -58,12 +60,16 @@ jobs:
           path: ~/.cache/huggingface
           key: nllb-200-distilled-600M
 
-      - name: 일본곡 제목 한국어 번역 (새로 생긴 것만, 무료 오픈소스 모델)
+      - name: 일본곡 제목 한국어 번역 (새로 생긴 것만)
         if: steps.tr.outputs.count != '0'
         continue-on-error: true
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
-          pip install --quiet "transformers>=4.40,<5" sentencepiece
+          if [ -z "$GEMINI_API_KEY" ]; then
+            pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+            pip install --quiet "transformers>=4.40,<5" sentencepiece
+          fi
           python scripts/translate.py
 
       - name: 앱용 데이터 만들기 (분류, 일본어 독음, 애니 태그, 한국어 제목)
