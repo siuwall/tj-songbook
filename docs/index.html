@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TJ 목록집</title>
+<meta name="theme-color" content="#ffffff" id="themeColor">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="TJ 목록집">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=IBM+Plex+Sans+KR:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+<script>try{var t=(JSON.parse(localStorage.getItem('tjbook.v1')||'{}').ui||{}).theme;if(t==='dark'||t==='light'){document.documentElement.dataset.theme=t;document.documentElement.dataset.themeSrc='app'}}catch(e){}</script>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="brand"><h1>TJ <b>목록집</b></h1><small id="updated">불러오는 중</small>
+      <button type="button" class="themebtn" id="themeBtn" aria-label="다크 모드 켜기/끄기"><svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg></button>
+    </div>
+
+    <div data-for="search">
+      <form class="search" id="searchForm" role="search" autocomplete="off">
+        <div class="field" id="field">
+          <input id="q" type="search" inputmode="search" enterkeyhint="search" placeholder="제목·가수·번호·초성·일본곡 발음" aria-label="노래 검색">
+          <button type="button" class="clear" id="clear" aria-label="검색어 지우기">×</button>
+        </div>
+        <select id="fieldSel" aria-label="검색 범위">
+          <option value="all">통합</option>
+          <option value="t">제목</option>
+          <option value="s">가수</option>
+          <option value="w">작사·작곡</option>
+          <option value="no">번호</option>
+        </select>
+      </form>
+    </div>
+
+    <div data-for="new" hidden>
+      <div class="seg" role="group" aria-label="기간">
+        <button type="button" data-days="7" aria-pressed="true">최근 1주</button>
+        <button type="button" data-days="30" aria-pressed="false">최근 1달</button>
+      </div>
+    </div>
+
+    <div data-for="lists" hidden>
+      <div class="chips" id="listChips" aria-label="내 목록"></div>
+    </div>
+
+    <div class="chips" id="natChips" data-for="search new">
+      <button type="button" class="chip" data-nat="all" aria-pressed="true">전체</button>
+      <button type="button" class="chip" data-nat="K" aria-pressed="false" style="--c:var(--k)"><i class="dot"></i>가요</button>
+      <button type="button" class="chip" data-nat="E" aria-pressed="false" style="--c:var(--e)"><i class="dot"></i>POP</button>
+      <button type="button" class="chip" data-nat="J" aria-pressed="false" style="--c:var(--j)"><i class="dot"></i>J-POP</button>
+      <button type="button" class="chip" data-nat="A" aria-pressed="false" style="--c:var(--a)"><i class="dot"></i>애니</button>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="loading" id="loading">
+      <div class="led">TJ</div>
+      <div class="bar"><i id="loadbar"></i></div>
+      <div id="loadtxt">곡 목록을 내려받는 중…</div>
+    </div>
+
+    <section id="view-search" hidden>
+      <div class="status" id="searchStatus" hidden></div>
+      <ul class="list" id="searchList"></ul>
+      <button class="more" id="searchMore" hidden></button>
+      <div class="tips" id="tips">
+        <div>
+          <h2>이렇게 찾아봐</h2>
+          <div class="tipgrid">
+            <button class="tip" data-q="ㅂㄲㅇㄷ"><b>ㅂㄲㅇㄷ</b><span>초성만 쳐도 돼</span></button>
+            <button class="tip" data-q="요네즈 켄시"><b>요네즈 켄시</b><span>일본 가수 한글 이름</span></button>
+            <button class="tip" data-q="키미와 롯쿠"><b>키미와 롯쿠</b><span>일본곡 한글 발음</span></button>
+            <button class="tip" data-q="yoru ni kakeru"><b>yoru ni kakeru</b><span>로마자도 OK</span></button>
+            <button class="tip" data-q="체인소맨"><b>체인소맨</b><span>애니 제목으로</span></button>
+            <button class="tip" data-q="28822"><b>28822</b><span>번호로 바로</span></button>
+          </div>
+        </div>
+        <div id="recentWrap" hidden>
+          <h2>최근 검색</h2>
+          <div class="recent" id="recent"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-new" hidden>
+      <div class="status" id="newStatus"></div>
+      <div id="newList"></div>
+      <button class="more" id="newMore" hidden></button>
+    </section>
+
+    <section id="view-lists" hidden>
+      <div class="toolbar">
+        <select id="listSort" aria-label="정렬">
+          <option value="added">담은 순</option>
+          <option value="no">번호 순</option>
+          <option value="title">제목 순</option>
+          <option value="singer">가수 순</option>
+        </select>
+        <div class="row2" style="display:flex;gap:8px">
+          <button class="btn" id="bigToggle" aria-pressed="false">번호 크게</button>
+          <button class="btn ghost" id="listMenu" aria-label="목록 관리">관리</button>
+        </div>
+      </div>
+      <div id="listBody"></div>
+    </section>
+
+    <section id="view-settings" hidden>
+      <div class="sec">
+        <h2>곡 데이터</h2>
+        <div class="stats" id="stats"></div>
+        <p id="dataInfo"></p>
+        <div class="row2"><button class="btn" id="refreshData">새 데이터 확인</button></div>
+      </div>
+      <div class="sec">
+        <h2>내 목록 백업</h2>
+        <p>즐겨찾기, 목록, 키 메모는 이 폰 브라우저에만 저장돼. 브라우저 데이터를 지우거나 폰을 바꾸기 전에 내보내 둬.</p>
+        <div class="row2">
+          <button class="btn primary" id="exportBtn">내보내기</button>
+          <button class="btn" id="copyBtn">복사</button>
+          <label class="btn ghost" for="importFile">파일로 가져오기</label>
+          <input type="file" id="importFile" accept="application/json,.json,text/plain" hidden>
+        </div>
+        <p style="margin-top:12px">또는 백업 내용을 붙여넣고 불러오기:</p>
+        <textarea id="backupText" placeholder='{"lists":[...]}' spellcheck="false"></textarea>
+        <div class="row2" style="margin-top:8px"><button class="btn" id="importText">붙여넣은 내용 불러오기</button></div>
+      </div>
+      <div class="sec">
+        <h2>화면</h2>
+        <p>다크 모드는 위쪽 달 버튼으로도 바로 바꿀 수 있어.</p>
+        <div class="seg" role="group" aria-label="화면 테마" id="themeSeg">
+          <button type="button" data-theme-set="system" aria-pressed="true">폰 설정 따라감</button>
+          <button type="button" data-theme-set="light" aria-pressed="false">밝게</button>
+          <button type="button" data-theme-set="dark" aria-pressed="false">어둡게</button>
+        </div>
+      </div>
+      <div class="sec">
+        <h2>폰에 앱처럼 설치</h2>
+        <p><b>아이폰</b> 사파리에서 공유 버튼 → 홈 화면에 추가.<br><b>안드로이드</b> 크롬 메뉴(⋮) → 앱 설치 또는 홈 화면에 추가.<br>한 번 열어 두면 지하 노래방처럼 인터넷이 약해도 검색돼.</p>
+      </div>
+      <div class="sec">
+        <h2>정보</h2>
+        <p>TJ미디어 홈페이지에 공개된 반주곡 정보를 개인용으로 정리한 목록이야. 노래방 기종이나 업데이트 상황에 따라 없는 곡이 있을 수 있어. 60 표시는 60시리즈 이상 반주기 전용곡.</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<nav class="nav" aria-label="화면 전환">
+  <div class="in">
+    <button type="button" data-view="search" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.6-4.6"/></svg>검색</button>
+    <button type="button" data-view="new"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>신곡</button>
+    <button type="button" data-view="lists"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="m12 3.5 2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg>내 목록</button>
+    <button type="button" data-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>설정</button>
+  </div>
+</nav>
+
+<dialog id="sheet" aria-label="곡 정보"><div class="sheet" id="sheetBody"></div></dialog>
+<dialog id="ask"><div class="sheet" id="askBody"></div></dialog>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
